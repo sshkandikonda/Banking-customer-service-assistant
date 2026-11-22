@@ -1,0 +1,6 @@
+Load test 2026-11-22T05-13-09-902Z
+virtual users (peak): 20
+chat turns: 1955 (11.8/s)
+chat latency ms: p50 615.5  p95 816.2  p99 891.0  max 980.8
+failed requests: 0.00%
+checks passed: 100.00%

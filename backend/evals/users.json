@@ -1,0 +1,22 @@
+{
+  "_note": "Customers the evaluation suite signs in as. Sign-in itself is Keycloak's job; these are only the identity fields the evals inject.",
+  "users": {
+    "priya": {
+      "customer_id": "cust_101",
+      "name": "Priya Shah",
+      "entitlements": []
+    },
+    "rohan": {
+      "customer_id": "cust_102",
+      "name": "Rohan Iyer",
+      "entitlements": [
+        "credit_limit_increase"
+      ]
+    },
+    "meera": {
+      "customer_id": "cust_103",
+      "name": "Meera Nair",
+      "entitlements": []
+    }
+  }
+}

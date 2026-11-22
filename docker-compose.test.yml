@@ -1,0 +1,67 @@
+# Used with the main file for CI, the end-to-end tests, and the load test:
+#
+#   make up-test        the real stack with a fake model, a test sign-in client, and relaxed rate limits
+#   make e2e            Playwright browser tests against it
+#   make load           k6 load test against it
+#
+# Everything else (PostgreSQL with real roles, Keycloak, Caddy TLS, nginx, MCP servers, audit) is the
+# real thing. The project name is different, so test data never touches the real stack's volumes.
+
+name: banking-assistant-test
+
+services:
+  fakellm:
+    build: ./backend
+    image: banking-assistant/backend:${VERSION:-dev}
+    command: ["uvicorn", "fakellm.main:app", "--host", "0.0.0.0", "--port", "11434"]
+    networks: [app]
+    environment:
+      FAKE_LLM_DELAY_MS: ${FAKE_LLM_DELAY_MS:-150}
+    read_only: true
+    tmpfs: ["/tmp"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:11434/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    environment:
+      OLLAMA_URL: http://fakellm:11434/api/chat
+      MODEL: fake
+    depends_on:
+      fakellm: { condition: service_healthy }
+
+  edge:
+    environment:
+      CHAT_RATE: 1000r/s
+      LOGIN_RATE: 1000r/m
+
+  playwright:
+    profiles: [e2e]
+    image: mcr.microsoft.com/playwright:v1.49.1-noble
+    # Share Caddy's network namespace, so "localhost:8443" inside this container is Caddy.
+    network_mode: "service:caddy"
+    working_dir: /e2e
+    volumes:
+      - ./e2e:/e2e
+    environment:
+      DEMO_PASSWORD: ${DEMO_PASSWORD}
+      CI: ${CI:-}
+    command: ["sh", "-c", "npm install --no-audit --no-fund >/dev/null && npx playwright test"]
+    depends_on:
+      caddy: { condition: service_healthy }
+
+  k6:
+    profiles: [load]
+    image: grafana/k6:0.55.0
+    network_mode: "service:caddy"
+    volumes:
+      - ./loadtest:/loadtest
+    environment:
+      DEMO_PASSWORD: ${DEMO_PASSWORD}
+      K6_INSECURE_SKIP_TLS_VERIFY: "true"
+    depends_on:
+      caddy: { condition: service_healthy }

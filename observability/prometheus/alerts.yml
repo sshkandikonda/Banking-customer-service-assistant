@@ -1,0 +1,116 @@
+# Alerts map to the service levels in docs/SLO.md. Each has a runbook entry in docs/RUNBOOK.md.
+groups:
+  - name: availability
+    rules:
+      - alert: ApiDown
+        expr: sum(up{job="api"}) == 0
+        for: 1m
+        labels: { severity: page }
+        annotations:
+          summary: No API replica is answering
+          runbook: docs/RUNBOOK.md#api-down
+
+      - alert: ApiReplicaDown
+        expr: count(up{job="api"} == 0) > 0
+        for: 2m
+        labels: { severity: ticket }
+        annotations:
+          summary: At least one API replica is down (the other is carrying the load)
+          runbook: docs/RUNBOOK.md#api-down
+
+      - alert: DatabaseDown
+        expr: min(assistant_dependency_up{dependency="postgres"}) == 0
+        for: 1m
+        labels: { severity: page }
+        annotations:
+          summary: The API cannot reach PostgreSQL
+          runbook: docs/RUNBOOK.md#database-down
+
+      - alert: KeycloakDown
+        expr: up{job="keycloak"} == 0
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: Keycloak is down. New sign-ins fail; signed-in customers keep working until their token expires.
+          runbook: docs/RUNBOOK.md#keycloak-down
+
+      - alert: McpServerDown
+        expr: up{job="mcp"} == 0
+        for: 1m
+        labels: { severity: page }
+        annotations:
+          summary: "A bank tool server is down: {{ $labels.server }}"
+          runbook: docs/RUNBOOK.md#mcp-server-down
+
+  - name: slo
+    rules:
+      - alert: ChatErrorBudgetBurn
+        # More than 2% of chat requests failed with a 5xx over 10 minutes. The SLO allows 1% over 30 days.
+        expr: |
+          sum(rate(assistant_http_requests_total{route="/api/chat",status=~"5.."}[10m]))
+            / clamp_min(sum(rate(assistant_http_requests_total{route="/api/chat"}[10m])), 0.001) > 0.02
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: Chat is failing more than 2% of requests
+          runbook: docs/RUNBOOK.md#high-error-rate
+
+      - alert: ChatSlow
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(assistant_http_request_seconds_bucket{route="/api/chat"}[10m]))) > 45
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: p95 chat latency is over 45 seconds
+          runbook: docs/RUNBOOK.md#slow-replies
+
+  - name: dependencies
+    rules:
+      - alert: ModelErrors
+        expr: sum(rate(assistant_llm_calls_total{outcome="error"}[5m])) > 0
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: Model calls are failing
+          runbook: docs/RUNBOOK.md#slow-replies
+
+      - alert: ToolErrors
+        expr: sum by (server) (rate(mcp_tool_calls_total{outcome=~"error|unavailable"}[5m])) > 0
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: "Tool calls are failing on {{ $labels.server }}"
+          runbook: docs/RUNBOOK.md#mcp-server-down
+
+      - alert: AuditAppendFailures
+        expr: sum(increase(assistant_audit_appends_total{outcome="failed"}[5m])) > 0
+        labels: { severity: page }
+        annotations:
+          summary: Audit rows are not being written
+          runbook: docs/RUNBOOK.md#audit-failures
+
+      - alert: PostgresConnectionsHigh
+        expr: sum(pg_stat_activity_count) / max(pg_settings_max_connections) > 0.8
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: PostgreSQL is using over 80% of its connections
+          runbook: docs/RUNBOOK.md#database-down
+
+  - name: security
+    rules:
+      - alert: AuthFailureSpike
+        expr: sum(rate(assistant_auth_failures_total{reason="invalid"}[5m])) > 1
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: Many requests with invalid tokens. Possible token guessing or a clock or key problem.
+          runbook: docs/RUNBOOK.md#auth-failures
+
+      - alert: RateLimitingActive
+        expr: sum(rate(assistant_http_requests_total{status="429"}[5m])) > 0.5
+        for: 5m
+        labels: { severity: ticket }
+        annotations:
+          summary: Clients are being rate limited
+          runbook: docs/RUNBOOK.md#auth-failures

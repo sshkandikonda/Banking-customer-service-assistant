@@ -1,0 +1,138 @@
+# Application gateway (Step 14). Rate limits come from CHAT_RATE and LOGIN_RATE (defaults in the Dockerfile). Caddy in front terminates TLS; this layer does the rest:
+#   /          the built React app
+#   /api/      the assistant API (rate limited, request filtered)
+#   /auth/     Keycloak, with its admin console and metrics hidden from the public
+# Nothing else is reachable. The API's /metrics and Keycloak's admin paths return 404.
+
+log_format json escape=json
+    '{"ts":"$time_iso8601","request_id":"$request_id","remote":"$remote_addr","method":"$request_method",'
+    '"uri":"$uri","status":$status,"bytes":$body_bytes_sent,"request_time":$request_time,'
+    '"upstream_time":"$upstream_response_time","upstream":"$upstream_addr"}';
+
+limit_req_zone $binary_remote_addr zone=chat:10m rate=${CHAT_RATE};
+limit_req_zone $binary_remote_addr zone=login:10m rate=${LOGIN_RATE};
+limit_conn_zone $binary_remote_addr zone=per_client:10m;
+
+map $request_uri $waf_block {
+    default 0;
+    "~*(\.\./|%2e%2e)" 1;
+    "~*(<script|%3cscript)" 1;
+    "~*union(\s|%20|\+)+select" 1;
+    "~*(/etc/passwd|/proc/self)" 1;
+}
+
+server {
+    listen 80;
+    server_tokens off;
+    access_log /dev/stdout json;
+
+    # Docker's DNS. Upstreams are looked up per request through variables, so a rebuilt or
+    # scaled container with a new address is found without restarting nginx.
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $keycloak_upstream http://keycloak:8080;
+    set $api_upstream http://api:8000;
+
+    client_max_body_size 16k;
+    client_body_timeout 10s;
+    client_header_timeout 10s;
+    keepalive_timeout 15s;
+    send_timeout 30s;
+
+    limit_conn per_client 40;
+    limit_conn_status 429;
+    limit_req_status 429;
+
+    gzip on;
+    gzip_types text/css application/javascript application/json image/svg+xml;
+
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
+    proxy_set_header X-Forwarded-Host $http_x_forwarded_host;
+    proxy_set_header X-Request-Id $request_id;
+    proxy_connect_timeout 3s;
+
+    # Health for the load balancer and the container check. Not logged.
+    location = /edge/health {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok\n";
+    }
+
+    # ---- Keycloak ---------------------------------------------------------------------------
+    location ~ ^/auth/(admin|realms/master|metrics|health) {
+        return 404;
+    }
+
+    location = /auth/realms/bank/protocol/openid-connect/token {
+        limit_req zone=login burst=10 nodelay;
+        proxy_pass $keycloak_upstream;
+        proxy_buffer_size 16k;
+        proxy_buffers 4 16k;
+    }
+
+    location ~ ^/auth/realms/bank/login-actions/authenticate {
+        limit_req zone=login burst=10 nodelay;
+        proxy_pass $keycloak_upstream;
+        proxy_buffer_size 16k;
+        proxy_buffers 4 16k;
+    }
+
+    location /auth/ {
+        proxy_pass $keycloak_upstream;
+        proxy_buffer_size 16k;
+        proxy_buffers 4 16k;
+    }
+
+    # ---- The assistant API ------------------------------------------------------------------
+    location = /metrics {
+        return 404;
+    }
+
+    location /api/ {
+        if ($waf_block) {
+            return 403;
+        }
+        if ($request_method !~ ^(GET|HEAD|POST)$) {
+            return 405;
+        }
+        include /etc/nginx/security-headers.conf;
+        limit_req zone=chat burst=10 nodelay;
+        proxy_read_timeout 600s;
+        proxy_pass $api_upstream;
+    }
+
+    # ---- The web app ------------------------------------------------------------------------
+    location /assets/ {
+        include /etc/nginx/security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        root /usr/share/nginx/html;
+    }
+
+    location / {
+        if ($waf_block) {
+            return 403;
+        }
+        if ($request_method !~ ^(GET|HEAD)$) {
+            return 405;
+        }
+        include /etc/nginx/security-headers.conf;
+        add_header Cache-Control "no-store" always;
+        root /usr/share/nginx/html;
+        try_files $uri /index.html;
+    }
+}
+
+# Counters for the Prometheus exporter. Listens on its own port, which nothing publishes.
+server {
+    listen 8081;
+    access_log off;
+    allow 172.16.0.0/12;
+    allow 127.0.0.1;
+    deny all;
+
+    location = /stub_status {
+        stub_status;
+    }
+}

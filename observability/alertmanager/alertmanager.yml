@@ -1,0 +1,22 @@
+# In a real bank the receivers would be a pager and a ticket queue. Here alerts are grouped and
+# shown in the Alertmanager UI (http://localhost:9093) so the routing logic is visible and testable.
+route:
+  receiver: ticket
+  group_by: [alertname]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    - matchers: ['severity="page"']
+      receiver: page
+      repeat_interval: 30m
+
+receivers:
+  - name: page
+  - name: ticket
+
+inhibit_rules:
+  # If the whole API is down, the per-replica alert adds nothing.
+  - source_matchers: ['alertname="ApiDown"']
+    target_matchers: ['alertname="ApiReplicaDown"']
+    equal: []

@@ -1,0 +1,37 @@
+# TLS termination. Caddy makes its own certificate authority ("tls internal"), so the lab has real
+# HTTPS without a public domain. To remove the browser warning, trust the CA once: `make trust-ca`.
+{
+	admin off
+	auto_https disable_redirects
+}
+
+https://localhost:8443 {
+	tls internal
+
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+
+	reverse_proxy edge:80 {
+		# nginx behind this proxy needs the original scheme and host to build redirects and cookies.
+		header_up X-Forwarded-Proto https
+		header_up X-Forwarded-Host {host}:8443
+		transport http {
+			dial_timeout 3s
+			response_header_timeout 600s
+		}
+	}
+}
+
+# Plain HTTP only redirects to HTTPS.
+http://localhost:8080 {
+	redir https://localhost:8443{uri} permanent
+}
